@@ -219,7 +219,7 @@ input[type=range]{width:100%;height:34px}
 
 <script>
 'use strict';
-var VERSION = '0.9.25';
+var VERSION = '0.9.26';
 var $ = function (q) { return document.querySelector(q); };
 var now = function () { return performance.now(); };
 var uid = function () { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
@@ -1130,7 +1130,8 @@ function posEditor(o, onChange, opts) {
 /* ---------- Bilder ---------- */
 function pickFile(accept, multiple) {
   return new Promise(function (res) {
-    var fi = $('#fileIn'); var nf = fi.cloneNode(); fi.parentNode.replaceChild(nf, fi);
+    // jedes Mal ein neues Feld: ein geklontes Feld behält die letzte Datei, dann meldet der Browser bei gleicher Datei keine Änderung
+    var fi = $('#fileIn'); var nf = document.createElement('input'); nf.type = 'file'; nf.id = 'fileIn'; nf.style.display = 'none'; fi.parentNode.replaceChild(nf, fi);
     if (accept) nf.setAttribute('accept', accept); else nf.removeAttribute('accept');
     nf.multiple = !!multiple;
     nf.addEventListener('change', function () { res(Array.from(nf.files || [])); });
@@ -1735,6 +1736,8 @@ function dirtyEdit() { return st.edit && JSON.stringify(st.edit) !== st.editOrig
 function renderExView(w) {
   if (st.edit) { renderExEdit(w); return; }
   w.appendChild(h('div', { class: 'row', style: 'margin-top:14px' }, h('h2', { style: 'margin:0;flex:1' }, 'Übungsdatenbank (' + DB.ex.size + ')'),
+    h('button', { class: 'btn', onclick: function () { exportExercises(); } }, '📤 Exportieren'),
+    h('button', { class: 'btn', onclick: function () { importExercises(); } }, '📥 Importieren'),
     h('button', { class: 'btn pri', onclick: function () { var e = newEx(null); e.pmode = 'pos'; st.edit = e; st.editOrig = JSON.stringify(e); st.editNew = true; render(true); } }, '+ Neue Übung')));
   var listBox = h('div');
   var draw = function (full) { if (full) { render(); return; } padsReset(); listBox.innerHTML = ''; fill(); layoutAll(); };
@@ -2311,6 +2314,8 @@ $('#menuBtn').onclick = function () {
     p.appendChild(h('button', { onclick: function () { closePops(); exportAll(); } }, '💾 Sichern (Datei)'));
     p.appendChild(h('button', { onclick: function () { closePops(); importAll(); } }, '📂 Laden (Datei)'));
     p.appendChild(h('button', { onclick: function () { closePops(); exportSelection(); } }, '📤 Trainings weitergeben …'));
+    p.appendChild(h('button', { onclick: function () { closePops(); exportExercises(); } }, '📤 Übungen exportieren …'));
+    p.appendChild(h('button', { onclick: function () { closePops(); importExercises(); } }, '📥 Übungen importieren …'));
     p.appendChild(h('div', { class: 'note', style: 'padding:0 8px 6px' }, S.saveMode === 'split'
       ? 'Übungen gesichert: ' + ago(DB.kv.backupEx) + (DB.kv.dirtyEx ? ' (seitdem geändert)' : '') + ' · Trainings: ' + ago(DB.kv.backupTr) + (DB.kv.dirtyTr ? ' (seitdem geändert)' : '')
       : 'Letzte Sicherung: ' + ago(Math.min(DB.kv.backupEx || 0, DB.kv.backupTr || 0) || null) + ((DB.kv.dirtyEx || DB.kv.dirtyTr) ? ' · seitdem geändert' : '')));
@@ -2321,8 +2326,8 @@ $('#menuBtn').onclick = function () {
   });
 };
 var EMBED = (function () { try { return window.top !== window.self; } catch (e) { return true; } })();
-var FILE_BASE = { all: 'vbtraining-', exercises: 'vbtraining-uebungen-', trainings: 'vbtraining-trainings-', selection: 'vbtraining-auswahl-' };
-var KIND_NAME = { all: 'Gesamtdatei', exercises: 'Übungsdatenbank', trainings: 'Trainings', selection: 'Auswahl' };
+var FILE_BASE = { all: 'vbtraining-', exercises: 'vbtraining-uebungen-', trainings: 'vbtraining-trainings-', selection: 'vbtraining-auswahl-', share: 'vbtraining-uebungen-export-' };
+var KIND_NAME = { all: 'Gesamtdatei', exercises: 'Übungsdatenbank', trainings: 'Trainings', selection: 'Auswahl', share: 'Übungen (Export)' };
 // Sicherungsdaten: kind 'all' (alles), 'exercises' (Übungen) oder 'trainings'
 function dataPart(src, kind) {
   var d = { app: 'vbtraining', v: 1, kind: kind, appVersion: VERSION, exported: new Date().toISOString(), lex: src.lex || {}, deleted: src.deleted || {} };
@@ -2471,6 +2476,81 @@ function exportSelection() {
   document.body.appendChild(ov);
 }
 // Aus einer beliebigen Datei nur ausgewählte Trainings (mit ihren Übungen) übernehmen
+/* ----- Übungen exportieren / importieren (zum Weitergeben an andere) ----- */
+// Auswahl-Dialog für Übungen; Varianten stehen eingerückt unter ihrer Ursprungsübung, wahlweise mit oder ohne Varianten
+function exPickDialog(title, intro, list, pre, okLabel, info) {
+  return new Promise(function (res) {
+    var byId = {}, roots = [], kids = {};
+    list.forEach(function (e) { byId[e.id] = e; });
+    list.forEach(function (e) { if (e.variantOf && byId[e.variantOf]) (kids[e.variantOf] = kids[e.variantOf] || []).push(e); else roots.push(e); });
+    var lbl = function (e) { return exLabel(e); }, srt = function (a, b2) { return lbl(a).localeCompare(lbl(b2), 'de'); };
+    roots.sort(srt); Object.keys(kids).forEach(function (k) { kids[k].sort(srt); });
+    var sub = function (e) { return [(e.goals || []).join(', '), players(e) ? players(e) + ' Spieler' : '', info ? info(e) : ''].filter(Boolean).join(' · '); };
+    var nVar = list.length - roots.length, withVar = true, sel = {}, pl = null, listBox = h('div');
+    (pre || list.map(function (e) { return e.id; })).forEach(function (id) { sel[id] = 1; });
+    var q = h('input', { type: 'search', placeholder: 'Suchen …', style: 'width:100%;margin-top:6px' });
+    var build = function () {
+      if (pl) pl.selected().forEach(function (id) { sel[id] = 1; });
+      var items = [];
+      roots.forEach(function (r) {
+        var k = kids[r.id] || [];
+        items.push({ id: r.id, label: lbl(r) + (k.length ? '   ⑂ ' + k.length + (k.length === 1 ? ' Variante' : ' Varianten') : ''), sub: sub(r) });
+        if (withVar) k.forEach(function (v) { items.push({ id: v.id, label: '⑂ ' + lbl(v), sub: sub(v), indent: 1 }); });
+      });
+      var preIds = items.filter(function (x) { return sel[x.id]; }).map(function (x) { return x.id; });
+      pl = pickList(items, preIds, function (id, v) { if (!v) delete sel[id]; if (withVar && kids[id]) kids[id].forEach(function (k) { pl.set(k.id, v); if (!v) delete sel[k.id]; }); });
+      listBox.innerHTML = ''; listBox.appendChild(pl); pl.filter(q.value);
+    };
+    q.addEventListener('input', function () { pl.filter(q.value); });
+    var ov = h('div', { class: 'modal' }), done = function (v) { ov.remove(); res(v); };
+    var seg = nVar ? segCtl([[true, 'Mit Varianten'], [false, 'Ohne Varianten']], true, function (v) { withVar = v; build(); seg.querySelectorAll('button').forEach(function (b3, i) { b3.classList.toggle('on', i === (v ? 0 : 1)); }); }) : null;
+    build();
+    ov.appendChild(h('div', { class: 'mbox', style: 'max-height:92vh;overflow:auto' },
+      h('h2', { style: 'margin-top:0' }, title), h('div', { class: 'mtxt' }, intro),
+      seg ? h('div', { style: 'margin-top:6px' }, seg, h('div', { class: 'note' }, 'Mit Varianten: Varianten stehen eingerückt unter ihrer Übung und werden mit ihr an- bzw. abgewählt (einzeln änderbar). Ohne Varianten: nur die Übungen selbst.')) : null,
+      list.length > 8 ? q : null, listBox,
+      h('div', { class: 'note', style: 'margin-top:4px' }, '„Alle“ / „Keine“ wirken auf die gerade sichtbaren Einträge.'),
+      h('div', { class: 'mbtns', style: 'margin-top:12px' }, h('button', { class: 'btn', onclick: function () { done(null); } }, 'Abbrechen'), h('button', { class: 'btn pri', onclick: function () { done(pl.selected()); } }, okLabel))));
+    document.body.appendChild(ov);
+  });
+}
+async function exportExercises() {
+  if (!DB.ex.size) { toast('Die Übungsdatenbank ist noch leer'); return; }
+  var ids = await exPickDialog('Übungen exportieren', 'Ausgewählte Übungen (mit Bildern und Handschrift) in eine Datei legen, z. B. um sie an andere Trainer weiterzugeben. Trainings, Namen und Notizen sind nicht enthalten.', Array.from(DB.ex.values()), null, 'Weiter');
+  if (!ids || !ids.length) return;
+  var ex = ids.map(function (id) { return DB.ex.get(id); }), goals = {};
+  ex.forEach(function (e) { (e.goals || []).forEach(function (g) { goals[g] = 1; }); });
+  var d = { app: 'vbtraining', v: 1, kind: 'share', appVersion: VERSION, exported: new Date().toISOString(), lex: { goals: goals }, deleted: {}, ex: ex, tr: [] };
+  deliverDialog('Übungen exportieren', ex.length + ' Übung(en). Empfänger: VB Training → ☰ → „📥 Übungen importieren …“ → diese Datei.', function () { return [fileOf(d)]; }, null);
+}
+async function importExercises() {
+  var fs = await pickFile(null, true); if (!fs.length) return;
+  var ds = await readFiles(fs); if (!ds.length) return;
+  var m = mergeFileData(ds);
+  if (!m.ex.length) { ask('In ' + (fs.length > 1 ? 'diesen Dateien' : 'dieser Datei') + ' sind keine Übungen.', [['OK', 1, 'pri']]); return; }
+  // Wiedererkennung über die feste Kennung (id) jeder Übung; zusätzlich Hinweis bei gleichem Titel
+  var titles = {}; DB.ex.forEach(function (c) { titles[exLabel(c).trim().toLowerCase()] = 1; });
+  var stateOf = function (e) {
+    var c = DB.ex.get(e.id);
+    if (!c) return titles[exLabel(e).trim().toLowerCase()] ? 'neu – aber gleicher Titel schon vorhanden' : 'neu';
+    return sig(c) === sig(normEx(clone(e))) ? 'schon vorhanden (gleich)' : (e.updated || 0) > (c.updated || 0) ? 'schon vorhanden, Datei ist neuer' : 'schon vorhanden, hier neuer';
+  };
+  var pre = m.ex.filter(function (e) { var s0 = stateOf(e); return s0 === 'neu' || s0 === 'schon vorhanden, Datei ist neuer'; }).map(function (e) { return e.id; });
+  var ids = await exPickDialog('Übungen importieren', m.ex.length + ' Übung(en) in der Datei. Übungen werden an ihrer festen Kennung wiedererkannt: Was schon da ist, steht dabei; neue und neuere sind vorausgewählt. Bei schon vorhandenen ersetzt der Import die Fassung auf diesem Gerät.', m.ex, pre, 'Importieren', stateOf);
+  if (!ids || !ids.length) return;
+  var now = Date.now(), n = 0, goals = {};
+  m.ex.forEach(function (e) {
+    if (ids.indexOf(e.id) < 0) return;
+    var c = normEx(clone(e));
+    if (DB.kv.deleted[c.id]) { delete DB.kv.deleted[c.id]; c.updated = now; }   // früher hier gelöscht: wiederherstellen
+    var cur = DB.ex.get(c.id); if (cur && (cur.updated || 0) >= (c.updated || 0)) c.updated = now;   // gewählte Fassung soll gelten
+    DB.ex.set(c.id, c); markEx(c); n++;
+    (c.goals || []).forEach(function (g) { goals[g] = 1; });
+  });
+  mergeLex(DB.kv.lex, { goals: goals }); markKv('lex'); markKv('deleted'); flush();
+  render();
+  ask(n + ' Übung(en) importiert.' + (typeof cloudOn === 'function' && cloudOn() ? ' Sie gehen beim nächsten Abgleich auch in die Cloud.' : ''), [['OK', 1, 'pri']]);
+}
 async function importSelection() {
   var fs = await pickFile(null, true); if (!fs.length) return;
   var ds = await readFiles(fs); if (!ds.length) return;
@@ -2777,6 +2857,7 @@ function openHelp() {
     '<li><b>Trainingsphase</b> (optional): Aufwärmen, Einspielen, Grundtechnik, Taktik, Komplex oder Spiel. In der Übungsliste lässt sich danach filtern.</li>' +
     '<li>„+ Neue Übung“ legt eine Übung an. Sobald sie ein <b>Ziel</b> hat, landet sie automatisch in der Übungsdatenbank.</li>' +
     '<li>„+ Aus Datenbank“ übernimmt eine Übung. Wird sie geändert, bietet die Karte an: „In Datenbank aktualisieren“ (ersetzt die Übung), „Als Variante speichern …“ (zusätzliche Fassung mit Bezeichnung, z. B. „für 12 Spieler“; erscheint als „Titel – für 12 Spieler“) oder „Als neue Übung aufnehmen …“ (eigenständige Übung). Ohne Klick bleibt die Änderung nur in diesem Training. Dasselbe gibt es im Reiter Übungen beim Bearbeiten.</li>' +
+    '<li><b>Übungen weitergeben:</b> Reiter Übungen → „📤 Exportieren“ (oder ☰ → „Übungen exportieren …“): alle oder ausgewählte Übungen, <b>mit oder ohne Varianten</b>, in eine Datei. Empfänger: „📥 Importieren“ → Datei wählen → alle oder ausgewählte übernehmen. Jede Übung hat eine feste Kennung; beim erneuten Import wird sie wiedererkannt („schon vorhanden (gleich)“, „Datei ist neuer“, „hier neuer“), es entstehen keine Doppelungen. Trainings, Namen und Notizen sind nicht enthalten.</li>' +
     '<li><b>Nur für dieses Training:</b> Knopf in der Statuszeile jeder Übung. Dann bleiben Änderungen nur im Training; neue Übungen kommen nicht in die Datenbank. Zum kurzfristigen Anpassen beim Durchführen: „✎ Anpassen“ an der Übung springt direkt zu ihr in die Planung.</li>' +
     '<li><b>Varianten in der Liste:</b> Varianten stehen eingeklappt unter ihrer Ursprungsübung; dort zeigt <b>⑂ 3 Varianten ▾</b>, dass es welche gibt – antippen klappt sie auf (zum Ansehen oder Auswählen). „⑂ Varianten zeigen“ neben der Suche klappt alle auf.</li>' +
     '<li><b>Organisatorisches / Vorab</b> (unter den Positionen, optional): Knopf aufklappen, dann Textfeld und/oder Handschriftfeld anlegen – für Punkte, die vor dem Training angesprochen werden. Erscheint beim Durchführen oben und im PDF; beim Kopieren eines Trainings wird es nicht übernommen.</li>' +
@@ -3000,19 +3081,21 @@ function cloudLocal() { if (!DB.kv.cloudLocal) DB.kv.cloudLocal = {}; return DB.
 function cloudLocalTag(id) { return typeof cloudOn === 'function' && cloudOn() && DB.kv.cloudLocal && DB.kv.cloudLocal[id] ? h('span', { class: 'badge', style: 'background:#8a8a84', title: 'Nicht in der Cloud-Datenbank' }, 'nur auf diesem Gerät') : null; }
 function pickList(items, pre, onToggle) {
   var sel = {}; items.forEach(function (x) { sel[x.id] = pre ? pre.indexOf(x.id) >= 0 : true; });
-  var box = h('div'), cnt = h('span', { class: 'muted' }), cbs = {};
+  var box = h('div'), cnt = h('span', { class: 'muted' }), cbs = {}, rows = {};
   var upd = function () { cnt.textContent = items.filter(function (x) { return sel[x.id]; }).length + ' von ' + items.length; };
   items.forEach(function (x) {
     var cb = h('input', { type: 'checkbox', style: 'width:22px;height:22px;flex:none' }); cb.checked = sel[x.id]; cbs[x.id] = cb;
     cb.addEventListener('change', function () { sel[x.id] = cb.checked; upd(); if (onToggle) onToggle(x.id, cb.checked); });
-    box.appendChild(h('label', { style: 'display:flex;gap:10px;align-items:center;padding:7px 4px;border-bottom:1px solid #eee' }, cb,
-      h('div', { style: 'flex:1' }, h('div', null, x.label), x.sub ? h('div', { class: 'note' }, x.sub) : null)));
+    rows[x.id] = h('label', { style: 'display:flex;gap:10px;align-items:center;padding:7px 4px;border-bottom:1px solid #eee' + (x.indent ? ';margin-left:26px;background:#fbfcff' : '') }, cb,
+      h('div', { style: 'flex:1' }, h('div', null, x.label), x.sub ? h('div', { class: 'note' }, x.sub) : null));
+    box.appendChild(rows[x.id]);
   });
-  var all = function (v) { items.forEach(function (x) { sel[x.id] = v; cbs[x.id].checked = v; }); upd(); };
+  var all = function (v) { items.forEach(function (x) { if (rows[x.id].style.display === 'none') return; sel[x.id] = v; cbs[x.id].checked = v; }); upd(); };
   var wrap = h('div', null, h('div', { class: 'row', style: 'margin:6px 0' }, h('button', { class: 'btn sm', onclick: function () { all(true); } }, 'Alle'), h('button', { class: 'btn sm', onclick: function () { all(false); } }, 'Keine'), cnt),
     h('div', { style: 'max-height:30vh;overflow:auto;border:1px solid #e1e1db;border-radius:10px;padding:0 8px;background:#fff' }, box));
   wrap.selected = function () { return items.filter(function (x) { return sel[x.id]; }).map(function (x) { return x.id; }); };
   wrap.set = function (id, v) { if (cbs[id]) { sel[id] = v; cbs[id].checked = v; upd(); } };
+  wrap.filter = function (q) { q = (q || '').trim().toLowerCase(); items.forEach(function (x) { rows[x.id].style.display = !q || (x.label + ' ' + (x.sub || '')).toLowerCase().indexOf(q) >= 0 ? 'flex' : 'none'; }); };
   upd();
   return wrap;
 }
