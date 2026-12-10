@@ -1,5 +1,5 @@
 // VB Training – Service Worker
-const VERSION = '0.9.26';
+const VERSION = '0.9.27';
 const CACHE = 'vbtrain-' + VERSION;
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'jspdf.umd.min.js'];
 
@@ -15,7 +15,10 @@ self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(
     keys.filter(k => k.startsWith('vbtrain-') && k !== CACHE).map(k => caches.delete(k)))));
 });
-self.addEventListener('message', e => { if (e.data === 'skip') self.skipWaiting(); });
+self.addEventListener('message', e => {
+  if (e.data === 'skip') self.skipWaiting();
+  else if (e.data && e.data.type === 'version' && e.ports && e.ports[0]) e.ports[0].postMessage({ version: VERSION });
+});
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;

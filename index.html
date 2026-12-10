@@ -219,7 +219,7 @@ input[type=range]{width:100%;height:34px}
 
 <script>
 'use strict';
-var VERSION = '0.9.26';
+var VERSION = '0.9.27';
 var $ = function (q) { return document.querySelector(q); };
 var now = function () { return performance.now(); };
 var uid = function () { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
@@ -2901,20 +2901,44 @@ function openHelp() {
 (function () {
   if (!('serviceWorker' in navigator) || (location.protocol !== 'https:' && location.hostname !== 'localhost')) return;
   try {
+    var tapped = false, silent = false;
+    // Version des wartenden Service Workers erfragen (ältere sw.js antworten nicht -> null)
+    var askVersion = function (w) {
+      return new Promise(function (res) {
+        var done = false, ch = new MessageChannel();
+        ch.port1.onmessage = function (e) { if (!done) { done = true; res(e.data && e.data.version || null); } };
+        setTimeout(function () { if (!done) { done = true; res(null); } }, 1500);
+        try { w.postMessage({ type: 'version' }, [ch.port2]); } catch (e) { done = true; res(null); }
+      });
+    };
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
       var lastCheck = Date.now();
       document.addEventListener('visibilitychange', function () {
         if (!document.hidden && Date.now() - lastCheck > 60000) { lastCheck = Date.now(); try { reg.update(); } catch (e) {} }
       });
-      var show = function () { var b = $('#upd'); b.style.display = 'block'; b.onclick = function () { if (reg.waiting) reg.waiting.postMessage('skip'); }; };
-      if (reg.waiting && navigator.serviceWorker.controller) show();
+      var bar = $('#upd');
+      bar.onclick = function () {
+        tapped = true; bar.textContent = 'Wird aktualisiert …';
+        if (reg.waiting) reg.waiting.postMessage('skip');
+        setTimeout(function () { flush(); location.reload(); }, 3000);   // falls kein Wechsel gemeldet wird
+      };
+      var check = async function () {
+        var w = reg.waiting; if (!w || !navigator.serviceWorker.controller) return;
+        var v = await askVersion(w);
+        if (v && v === VERSION) { silent = true; w.postMessage('skip'); bar.style.display = 'none'; return; }   // gleiche Version: still übernehmen, keine Leiste
+        bar.style.display = 'block';
+      };
+      check();
       reg.addEventListener('updatefound', function () {
         var w = reg.installing; if (!w) return;
-        w.addEventListener('statechange', function () { if (w.state === 'installed' && navigator.serviceWorker.controller) show(); });
+        w.addEventListener('statechange', function () { if (w.state === 'installed') check(); });
       });
     }).catch(function () {});
     var reloaded = false;
-    navigator.serviceWorker.addEventListener('controllerchange', function () { if (reloaded) return; reloaded = true; flush(); location.reload(); });
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!tapped || reloaded) return;   // nur nach Antippen der Leiste neu laden
+      reloaded = true; flush(); location.reload();
+    });
   } catch (e) {}
 })();
 
